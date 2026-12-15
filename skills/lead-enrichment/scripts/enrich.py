@@ -16,11 +16,16 @@ import csv
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 API = "https://api.webclaw.io/v1/extract"
+TIMEOUT = 90
+MAX_ATTEMPTS = 3
+RETRY_AFTER_CAP = 60
+RETRYABLE_ERRNOS = (ConnectionRefusedError, ConnectionResetError)
 
 # Fields worth having for every B2B lead; override with --schema.
 DEFAULT_SCHEMA = {
@@ -65,29 +70,40 @@ def normalize(raw):
     return raw if raw.startswith(("http://", "https://")) else f"https://{raw}"
 
 
-def enrich_one(api_key, url, schema):
-    body = json.dumps({"url": url, "schema": schema}).encode()
+def retry_delay(error, attempt):
+    if isinstance(error, urllib.error.HTTPError):
+        if error.code == 429:
+            try:
+                return max(0.0, min(float((error.headers or {}).get("Retry-After", "")), RETRY_AFTER_CAP))
+            except ValueError:
+                return min(2**attempt, RETRY_AFTER_CAP)
+        return 2**attempt if error.code >= 500 else None
+    reason = error.reason if isinstance(error, urllib.error.URLError) else error
+    return 2**attempt if isinstance(reason, RETRYABLE_ERRNOS) else None
+
+
+def post(api_key, url, body):
     req = urllib.request.Request(
-        API,
-        data=body,
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        },
+        url,
+        data=json.dumps(body).encode(),
+        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
     )
-    for attempt in (1, 2):  # one retry on transient failures
+    for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
-            with urllib.request.urlopen(req, timeout=90) as resp:
-                return json.load(resp).get("data") or {}, ""
-        except urllib.error.HTTPError as e:
-            if e.code >= 500 and attempt == 1:
-                continue
-            return {}, f"HTTP {e.code}"
+            with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+                return json.load(resp), ""
         except Exception as e:
-            if attempt == 1:
-                continue
-            return {}, str(e)[:80]
+            delay = retry_delay(e, attempt)
+            if delay is None or attempt == MAX_ATTEMPTS:
+                return {}, f"HTTP {e.code}" if isinstance(e, urllib.error.HTTPError) else str(e)[:80]
+            time.sleep(delay)
     return {}, "unreachable"
+
+
+def enrich_one(api_key, url, schema):
+    body, err = post(api_key, API, {"url": url, "schema": schema})
+    data = body.get("data") if isinstance(body, dict) else None
+    return (data if isinstance(data, dict) else {}), err
 
 
 def flatten(value):
@@ -131,12 +147,12 @@ def main():
 
     url_col = find_url_column(fieldnames)
     enrich_cols = list(schema.get("properties", {}).keys())
-    out_path = args.out or args.input.rsplit(".", 1)[0] + "-enriched.csv"
+    out_path = args.out or os.path.splitext(args.input)[0] + "-enriched.csv"
 
     print(f"enriching {len(rows)} rows from '{url_col}' column -> {out_path}")
 
     def work(row):
-        url = normalize(row.get(url_col, ""))
+        url = normalize(row.get(url_col) or "")
         if not url:
             return row, {}, "empty url"
         data, err = enrich_one(api_key, url, schema)
@@ -146,16 +162,19 @@ def main():
     with ThreadPoolExecutor(max_workers=args.concurrency) as pool, open(
         out_path, "w", newline=""
     ) as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames + enrich_cols + ["enrich_error"])
+        writer = csv.DictWriter(
+            f, fieldnames=fieldnames + enrich_cols + ["enrich_error"], extrasaction="ignore"
+        )
         writer.writeheader()
         for row, data, err in pool.map(work, rows):
             for col in enrich_cols:
                 row[col] = flatten(data.get(col))
             row["enrich_error"] = err
             writer.writerow({key: csv_safe(value) for key, value in row.items()})
+            f.flush()
             done += 1
             status = "ok" if not err else err
-            print(f"  [{done}/{len(rows)}] {row.get(url_col, '')[:40]:40} {status}")
+            print(f"  [{done}/{len(rows)}] {(row.get(url_col) or '')[:40]:40} {status}")
 
     print(f"done -> {out_path}")
 
