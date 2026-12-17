@@ -2,8 +2,9 @@
 """Bulk lead enrichment via the webclaw API.
 
 Reads a CSV with a website/domain column, enriches each company from its own
-public site through POST /v1/extract, and writes <input>-enriched.csv with the
-original columns plus the extracted fields. Stdlib only, no dependencies.
+public site through POST /v1/scrape (extract format), and writes
+<input>-enriched.csv with the original columns plus the extracted fields.
+Stdlib only, no dependencies.
 
 Usage:
   WEBCLAW_API_KEY=wc_... python3 enrich.py leads.csv
@@ -20,7 +21,7 @@ import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-API = "https://api.webclaw.io/v1/extract"
+API = "https://api.webclaw.io/v1/scrape"
 
 # Fields worth having for every B2B lead; override with --schema.
 DEFAULT_SCHEMA = {
@@ -66,7 +67,11 @@ def normalize(raw):
 
 
 def enrich_one(api_key, url, schema):
-    body = json.dumps({"url": url, "schema": schema}).encode()
+    body = json.dumps({
+        "url": url,
+        "formats": ["extract"],
+        "extract": {"schema": schema},
+    }).encode()
     req = urllib.request.Request(
         API,
         data=body,
@@ -78,7 +83,8 @@ def enrich_one(api_key, url, schema):
     for attempt in (1, 2):  # one retry on transient failures
         try:
             with urllib.request.urlopen(req, timeout=90) as resp:
-                return json.load(resp).get("data") or {}, ""
+                payload = json.load(resp)
+                return payload.get("extract") or payload.get("data") or {}, ""
         except urllib.error.HTTPError as e:
             if e.code >= 500 and attempt == 1:
                 continue
