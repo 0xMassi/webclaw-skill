@@ -92,11 +92,20 @@ def csv_safe(value):
 
 
 def companies_from_listing(api_key, url):
-    data, err = call(api_key, "extract", {"url": url, "schema": LISTING_SCHEMA})
+    data, err = call(
+        api_key,
+        "scrape",
+        {
+            "url": url,
+            "formats": ["extract"],
+            "extract": {"schema": LISTING_SCHEMA},
+        },
+    )
     if err:
         print(f"  {url[:60]:60} {err}")
         return []
-    found = (data.get("data") or {}).get("companies") or []
+    extracted = data.get("extract") or data.get("data") or {}
+    found = extracted.get("companies") or []
     print(f"  {url[:60]:60} {len(found)} companies")
     rows = []
     for c in found:

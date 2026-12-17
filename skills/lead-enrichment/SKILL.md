@@ -1,6 +1,6 @@
 ---
 name: lead-enrichment
-description: Discover and qualify B2B leads using webclaw. Start from a CSV of domains, a directory or "best tools" listing URL, or a plain-language ICP description — get back an enriched sheet of firmographics (company name, pitch, published contact email, socials, pricing model, target customer, tech signals, or any custom field) read from each company's own site via /v1/extract. Use when the user wants to find/discover leads, build a prospect list, qualify companies from their websites, or asks for a "Clay alternative" without per-seat pricing. Billed per extract call, not per seat.
+description: Discover and qualify B2B leads using webclaw. Start from a CSV of domains, a directory or "best tools" listing URL, or a plain-language ICP description — get back an enriched sheet of firmographics (company name, pitch, published contact email, socials, pricing model, target customer, tech signals, or any custom field) read from each company's own site via /v1/scrape (extract format). Use when the user wants to find/discover leads, build a prospect list, qualify companies from their websites, or asks for a "Clay alternative" without per-seat pricing. Billed per extract call, not per seat.
 homepage: https://webclaw.io
 user-invocable: true
 metadata: {"openclaw":{"emoji":"🎯","homepage":"https://webclaw.io"}}
@@ -12,7 +12,7 @@ Start from whatever the user has — a CSV, a listing URL, or just a description
 
 ## What this skill does (and what it doesn't)
 
-This skill is the **discovery + firmographics** half of lead gen. It finds companies (from listings or an ICP) and reads generic facts off each company's own site via `/v1/extract` — pitch, a published contact email, socials, pricing model, target customer, tech signals, or **any custom field you define**. That flexible schema is its whole point.
+This skill is the **discovery + firmographics** half of lead gen. It finds companies (from listings or an ICP) and reads generic facts off each company's own site via `/v1/scrape` (`formats: ["extract"]`) — pitch, a published contact email, socials, pricing model, target customer, tech signals, or **any custom field you define**. That flexible schema is its whole point.
 
 Run `find.py` to build the company list, then `enrich.py` to extract custom fields from each website. Results are limited to information published on the pages you provide.
 
@@ -108,4 +108,4 @@ Examples that work well: `is_hiring`, `has_api`, `uses_competitor_x`, `recent_fu
 
 - **Respect privacy law.** This extracts only what companies publish on their own sites, and it's the user's responsibility to use contact data lawfully (GDPR/CAN-SPAM). Enrich business sites, not personal pages.
 - Expect some empty `contact_email` fields — many companies publish none. That's signal too. `contact_email` here is a *published* mailbox off the site (e.g. `hello@company.com`), not a person.
-- Cost: each company sends one `/v1/extract` request. Check your current plan for its credit cost.
+- Cost: each company sends one `/v1/scrape` (`extract` format) request. Check your current plan for its credit cost.
