@@ -19,11 +19,16 @@ import csv
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 from urllib.parse import urlparse
 
 API = "https://api.webclaw.io/v1"
+TIMEOUT = 120
+MAX_ATTEMPTS = 3
+RETRY_AFTER_CAP = 60
+RETRYABLE_ERRNOS = (ConnectionRefusedError, ConnectionResetError)
 
 # Discussion platforms, not listing pages — skipped in --query mode.
 SKIP_HOSTS = ("reddit.com", "youtube.com", "x.com", "twitter.com", "linkedin.com", "news.ycombinator.com")
@@ -51,25 +56,38 @@ LISTING_SCHEMA = {
 }
 
 
-def call(api_key, path, body):
+def retry_delay(error, attempt):
+    if isinstance(error, urllib.error.HTTPError):
+        if error.code == 429:
+            try:
+                return max(0.0, min(float((error.headers or {}).get("Retry-After", "")), RETRY_AFTER_CAP))
+            except ValueError:
+                return min(2**attempt, RETRY_AFTER_CAP)
+        return 2**attempt if error.code >= 500 else None
+    reason = error.reason if isinstance(error, urllib.error.URLError) else error
+    return 2**attempt if isinstance(reason, RETRYABLE_ERRNOS) else None
+
+
+def post(api_key, url, body):
     req = urllib.request.Request(
-        f"{API}/{path}",
+        url,
         data=json.dumps(body).encode(),
         headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
     )
-    for attempt in (1, 2):
+    for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
-            with urllib.request.urlopen(req, timeout=120) as resp:
+            with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
                 return json.load(resp), ""
-        except urllib.error.HTTPError as e:
-            if e.code >= 500 and attempt == 1:
-                continue
-            return {}, f"HTTP {e.code}"
         except Exception as e:
-            if attempt == 1:
-                continue
-            return {}, str(e)[:80]
+            delay = retry_delay(e, attempt)
+            if delay is None or attempt == MAX_ATTEMPTS:
+                return {}, f"HTTP {e.code}" if isinstance(e, urllib.error.HTTPError) else str(e)[:80]
+            time.sleep(delay)
     return {}, "unreachable"
+
+
+def call(api_key, path, body):
+    return post(api_key, f"{API}/{path}", body)
 
 
 def looks_like_url(value):
@@ -104,19 +122,20 @@ def companies_from_listing(api_key, url):
     if err:
         print(f"  {url[:60]:60} {err}")
         return []
-    extracted = data.get("extract") or data.get("data") or {}
-    found = extracted.get("companies") or []
+    found = data.get("extract") if isinstance(data, dict) else None
+    found = found.get("companies") if isinstance(found, dict) else None
+    found = found if isinstance(found, list) else []
     print(f"  {url[:60]:60} {len(found)} companies")
     rows = []
     for c in found:
-        if not c.get("name"):
+        if not isinstance(c, dict) or not c.get("name"):
             continue
-        website = (c.get("website_or_profile_url") or "").strip()
+        website = str(c.get("website_or_profile_url") or "").strip()
         rows.append(
             {
-                "name": c["name"].strip(),
+                "name": str(c["name"]).strip(),
                 "website": website if looks_like_url(website) else "",
-                "one_liner": (c.get("one_liner") or "").strip()[:160],
+                "one_liner": str(c.get("one_liner") or "").strip()[:160],
                 "source": url,
             }
         )
@@ -146,6 +165,7 @@ def main():
     src.add_argument("--query", help="plain-language ICP description to search for")
     parser.add_argument("--out", default="leads.csv")
     parser.add_argument("--sources", type=int, default=4, help="max listing pages to harvest in --query mode")
+    parser.add_argument("--max", type=int, default=500, help="stop after this many unique companies")
     args = parser.parse_args()
 
     api_key = os.environ.get("WEBCLAW_API_KEY", "")
@@ -162,23 +182,25 @@ def main():
 
     print(f"harvesting {len(urls)} listing page(s):")
     seen, rows = set(), []
-    for url in urls:
-        for c in companies_from_listing(api_key, url):
-            key = c["name"].lower() or urlparse(c["website"]).netloc.lower()
-            if key in seen:
-                continue
-            seen.add(key)
-            rows.append(c)
+    with open(args.out, "w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=["name", "website", "one_liner", "source"], extrasaction="ignore")
+        writer.writeheader()
+        for url in urls:
+            if len(rows) >= args.max:
+                break
+            for c in companies_from_listing(api_key, url):
+                key = c["name"].lower() or urlparse(c["website"]).netloc.lower()
+                if key in seen:
+                    continue
+                seen.add(key)
+                rows.append(c)
+                writer.writerow({k: csv_safe(v) for k, v in c.items()})
+                f.flush()
+                if len(rows) >= args.max:
+                    break
 
     if not rows:
         sys.exit("no companies found on the given page(s)")
-
-    with open(args.out, "w", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=["name", "website", "one_liner", "source"])
-        writer.writeheader()
-        writer.writerows(
-            {key: csv_safe(value) for key, value in row.items()} for row in rows
-        )
 
     missing = sum(1 for r in rows if not r["website"])
     print(f"done -> {args.out} ({len(rows)} unique companies, {missing} without a usable website URL)")
