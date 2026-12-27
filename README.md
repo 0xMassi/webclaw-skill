@@ -7,8 +7,8 @@
 </p>
 
 Web extraction for AI agents, powered by a local Rust engine. Scrape, crawl,
-map, batch, extract, summarize, diff, search, and run 28 site-specific
-extractors that turn any URL into clean Markdown, text, or JSON.
+map, batch, extract, summarize, diff, brand, inspect endpoints, search, and
+research — turning any URL into clean Markdown, text, or JSON.
 
 ## Install
 
@@ -51,8 +51,8 @@ works without a key. Add a key for hosted search, research, and protected pages.
 
 | Skill | What it does |
 |---|---|
-| [`webclaw`](skills/webclaw/SKILL.md) | The full toolset: scrape, crawl, map, batch, extract, summarize, diff, brand, search, research, and 28 site-specific extractors. |
-| [`lead-enrichment`](skills/lead-enrichment/SKILL.md) | Discover companies (from a listing URL or an ICP) and enrich generic firmographics — pitch, contact email, socials, pricing model, tech signals, or any custom field — via `/v1/extract`. |
+| [`webclaw`](skills/webclaw/SKILL.md) | The full toolset: scrape (including brand, summary, endpoints, extract), crawl, map, batch, diff, search, and research. |
+| [`lead-enrichment`](skills/lead-enrichment/SKILL.md) | Discover companies (from a listing URL or an ICP) and enrich generic firmographics — pitch, contact email, socials, pricing model, tech signals, or any custom field — via `/v1/scrape` (`extract` format). |
 
 ## Links
 

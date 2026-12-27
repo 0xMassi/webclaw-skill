@@ -2,8 +2,9 @@
 """Bulk lead enrichment via the webclaw API.
 
 Reads a CSV with a website/domain column, enriches each company from its own
-public site through POST /v1/extract, and writes <input>-enriched.csv with the
-original columns plus the extracted fields. Stdlib only, no dependencies.
+public site through POST /v1/scrape (extract format), and writes
+<input>-enriched.csv with the original columns plus the extracted fields.
+Stdlib only, no dependencies.
 
 Usage:
   WEBCLAW_API_KEY=wc_... python3 enrich.py leads.csv
@@ -21,7 +22,7 @@ import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-API = "https://api.webclaw.io/v1/extract"
+API = "https://api.webclaw.io/v1/scrape"
 TIMEOUT = 90
 MAX_ATTEMPTS = 3
 RETRY_AFTER_CAP = 60
@@ -101,8 +102,8 @@ def post(api_key, url, body):
 
 
 def enrich_one(api_key, url, schema):
-    body, err = post(api_key, API, {"url": url, "schema": schema})
-    data = body.get("data") if isinstance(body, dict) else None
+    body, err = post(api_key, API, {"url": url, "formats": ["extract"], "extract": {"schema": schema}})
+    data = body.get("extract") if isinstance(body, dict) else None
     return (data if isinstance(data, dict) else {}), err
 
 

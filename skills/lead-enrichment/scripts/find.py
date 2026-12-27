@@ -110,11 +110,19 @@ def csv_safe(value):
 
 
 def companies_from_listing(api_key, url):
-    data, err = call(api_key, "extract", {"url": url, "schema": LISTING_SCHEMA})
+    data, err = call(
+        api_key,
+        "scrape",
+        {
+            "url": url,
+            "formats": ["extract"],
+            "extract": {"schema": LISTING_SCHEMA},
+        },
+    )
     if err:
         print(f"  {url[:60]:60} {err}")
         return []
-    found = data.get("data") if isinstance(data, dict) else None
+    found = data.get("extract") if isinstance(data, dict) else None
     found = found.get("companies") if isinstance(found, dict) else None
     found = found if isinstance(found, list) else []
     print(f"  {url[:60]:60} {len(found)} companies")

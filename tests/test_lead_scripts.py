@@ -1,6 +1,7 @@
 import csv
 import http.server
 import importlib.util
+import io
 import json
 import os
 import pathlib
@@ -42,6 +43,57 @@ class LeadScriptSafetyTests(unittest.TestCase):
                     self.assertEqual(module.csv_safe(value), "'" + value)
             self.assertEqual(module.csv_safe("https://example.com"), "https://example.com")
             self.assertEqual(module.csv_safe(None), "")
+
+    def test_enrich_one_uses_unified_scrape_extract(self):
+        captured = {}
+
+        def fake_urlopen(req, timeout=None):
+            captured["url"] = req.full_url
+            captured["body"] = json.loads(req.data.decode())
+            return io.BytesIO(json.dumps({"extract": {"company_name": "Acme"}}).encode())
+
+        with mock.patch.object(enrich.urllib.request, "urlopen", side_effect=fake_urlopen):
+            data, err = enrich.enrich_one("wc_test", "https://acme.example", {"type": "object"})
+
+        self.assertEqual(err, "")
+        self.assertEqual(captured["url"], "https://api.webclaw.io/v1/scrape")
+        self.assertEqual(
+            captured["body"],
+            {
+                "url": "https://acme.example",
+                "formats": ["extract"],
+                "extract": {"schema": {"type": "object"}},
+            },
+        )
+        self.assertEqual(data, {"company_name": "Acme"})
+
+    def test_companies_from_listing_uses_unified_scrape_extract(self):
+        captured = {}
+
+        def fake_call(api_key, path, body):
+            captured["path"] = path
+            captured["body"] = body
+            return {
+                "extract": {
+                    "companies": [
+                        {
+                            "name": "Acme",
+                            "website_or_profile_url": "https://acme.example",
+                            "one_liner": "Fast extraction",
+                        }
+                    ]
+                }
+            }, ""
+
+        with mock.patch.object(find, "call", side_effect=fake_call):
+            rows = find.companies_from_listing("wc_test", "https://dir.example/tools")
+
+        self.assertEqual(captured["path"], "scrape")
+        self.assertEqual(captured["body"]["formats"], ["extract"])
+        self.assertEqual(captured["body"]["extract"], {"schema": find.LISTING_SCHEMA})
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["name"], "Acme")
+        self.assertEqual(rows[0]["website"], "https://acme.example")
 
 
 class StubAPI:
@@ -98,12 +150,12 @@ class RetryPolicyTests(unittest.TestCase):
         api = StubAPI(responses)
         self.addCleanup(api.close)
         mock.patch.object(find, "API", api.url).start()
-        mock.patch.object(enrich, "API", api.url + "/extract").start()
+        mock.patch.object(enrich, "API", api.url + "/scrape").start()
         self.addCleanup(mock.patch.stopall)
         return api
 
     def test_client_timeout_on_billable_post_is_not_retried(self):
-        api = self.stub([(200, {}, {"data": {}}, 1.5)])
+        api = self.stub([(200, {}, {"extract": {}}, 1.5)])
         for module in (find, enrich):
             mock.patch.object(module, "TIMEOUT", 0.3).start()
         _, err = enrich.enrich_one("k", "https://a.example", {})
@@ -114,16 +166,16 @@ class RetryPolicyTests(unittest.TestCase):
         api = self.stub([
             (429, {"Retry-After": "7"}, {}, 0),
             (429, {"Retry-After": "9999"}, {}, 0),
-            (200, {}, {"data": {"companies": []}}, 0),
+            (200, {}, {"extract": {"companies": []}}, 0),
         ])
-        data, err = find.call("k", "extract", {"url": "https://a.example"})
+        data, err = find.call("k", "scrape", {"url": "https://a.example"})
         self.assertEqual(err, "")
-        self.assertEqual(data, {"data": {"companies": []}})
+        self.assertEqual(data, {"extract": {"companies": []}})
         self.assertEqual(len(api.requests), 3)
         self.assertEqual(self.sleeps, [7.0, float(find.RETRY_AFTER_CAP)])
 
     def test_5xx_is_retried_and_4xx_is_not(self):
-        api = self.stub([(502, {}, {}, 0), (200, {}, {"data": {"x": 1}}, 0)])
+        api = self.stub([(502, {}, {}, 0), (200, {}, {"extract": {"x": 1}}, 0)])
         self.assertEqual(enrich.enrich_one("k", "https://a.example", {}), ({"x": 1}, ""))
         self.assertEqual(len(api.requests), 2)
         api.requests.clear()
@@ -134,7 +186,7 @@ class RetryPolicyTests(unittest.TestCase):
     def test_connection_refused_is_retried(self):
         mock.patch.object(find, "API", f"http://127.0.0.1:{free_port()}").start()
         self.addCleanup(mock.patch.stopall)
-        _, err = find.call("k", "extract", {})
+        _, err = find.call("k", "scrape", {})
         self.assertTrue(err)
         self.assertEqual(len(self.sleeps), find.MAX_ATTEMPTS - 1)
 
@@ -157,9 +209,9 @@ class OutputRobustnessTests(unittest.TestCase):
         os.makedirs(os.path.dirname(src))
         with open(src, "w") as f:
             f.write("website,name\na.example,A,extra\n\n")
-        api = StubAPI([(200, {}, {"data": {"company_name": 42, "social_links": [1, None]}}, 0)] * 3)
+        api = StubAPI([(200, {}, {"extract": {"company_name": 42, "social_links": [1, None]}}, 0)] * 3)
         self.addCleanup(api.close)
-        self.run_main(enrich, api.url + "/extract", [src])
+        self.run_main(enrich, api.url + "/scrape", [src])
         with open(src + "-enriched.csv", newline="") as f:
             rows = list(csv.DictReader(f))
         self.assertEqual(rows[0]["company_name"], "42")
@@ -168,7 +220,7 @@ class OutputRobustnessTests(unittest.TestCase):
         out = os.path.join(self.tmp.name, "leads.csv")
         companies = [{"name": n, "website_or_profile_url": f"{n}.example", "one_liner": 7} for n in "abc"]
         api = StubAPI([
-            (200, {}, {"data": {"companies": companies + [{"name": 5}, "junk"]}}, 0),
+            (200, {}, {"extract": {"companies": companies + [{"name": 5}, "junk"]}}, 0),
             (500, {}, {}, 0),
             (500, {}, {}, 0),
             (500, {}, {}, 0),
